@@ -67,7 +67,11 @@ def run_amneziawg(labels: Labels, args: argparse.Namespace) -> int:
         if previous:
             start, before = previous
             end, after = current
-            if 0 < (end - start).total_seconds() <= 2 * args.interval:
+            if end <= start:
+                print("AmneziaWG sample clock did not advance", file=sys.stderr, flush=True)
+                if args.samples:
+                    return 1
+            else:
                 for observation in amneziawg.windows(labels, before, after, start, end):
                     write_observation(observation)
         previous = current

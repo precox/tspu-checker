@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from tspu_checker.__main__ import run_amneziawg
 from tspu_checker.adapters.amneziawg import Peer, peer_mapping, snapshot, windows
 from tspu_checker.https import check
 from tspu_checker.incident import timeline
@@ -18,6 +19,24 @@ END = START + timedelta(seconds=10)
 
 
 class AmneziaWGTests(unittest.TestCase):
+    @patch("tspu_checker.__main__.write_observation")
+    @patch("tspu_checker.__main__.time.sleep")
+    @patch("tspu_checker.__main__.amneziawg.sample")
+    def test_slow_collection_uses_actual_sample_bounds(self, sample, sleep, write):
+        delayed = START + timedelta(seconds=3)
+        sample.side_effect = [
+            (START, {"detect": Peer("peer-red", 100, 200, 0)}),
+            (delayed, {"detect": Peer("peer-red", 110, 205, 0)}),
+        ]
+        args = SimpleNamespace(peer=["detect=192.0.2.8/32"], interface="awg0",
+                               docker_container="amnezia-awg2", samples=2, interval=1)
+        self.assertEqual(run_amneziawg(SERVER, args), 0)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(write.call_count, 1)
+        observation = write.call_args.args[0]
+        self.assertEqual((observation.window_start, observation.observed_at), (START, delayed))
+        self.assertEqual((observation.metrics["rx_bytes"], observation.metrics["tx_bytes"]), (10, 5))
+
     @patch("tspu_checker.adapters.amneziawg.subprocess.run")
     def test_collects_only_selected_peer_without_requesting_secrets(self, run):
         run.side_effect = [
