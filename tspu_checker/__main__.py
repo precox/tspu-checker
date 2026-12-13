@@ -3,11 +3,15 @@
 import argparse
 from datetime import datetime, timezone
 import gzip
+from itertools import count
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
+import time
 
+from .adapters import amneziawg
 from .adapters.hysteria2 import adapt
 from .https import check
 from .incident import VERSION, journal_timeline, session_timeline, timeline
@@ -42,7 +46,54 @@ def positive_seconds(value: str) -> int:
 
 
 def write_observation(observation: Observation) -> None:
-    print(json.dumps(observation.as_dict(), separators=(",", ":")))
+    print(json.dumps(observation.as_dict(), separators=(",", ":")), flush=True)
+
+
+def run_amneziawg(labels: Labels, args: argparse.Namespace) -> int:
+    mapping = amneziawg.peer_mapping(args.peer)
+    amneziawg.validate_source(args.interface, args.docker_container)
+    previous = None
+    for index in range(args.samples) if args.samples else count():
+        if index:
+            time.sleep(args.interval)
+        try:
+            current = amneziawg.sample(args.interface, args.docker_container, mapping)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            print("AmneziaWG sample unavailable", file=sys.stderr, flush=True)
+            previous = None
+            if args.samples:
+                return 1
+            continue
+        if previous:
+            start, before = previous
+            end, after = current
+            if end <= start:
+                print("AmneziaWG sample clock did not advance", file=sys.stderr, flush=True)
+                if args.samples:
+                    return 1
+            else:
+                for observation in amneziawg.windows(labels, before, after, start, end):
+                    write_observation(observation)
+        previous = current
+    return 0
+
+
+def run_https(labels: Labels, args: argparse.Namespace) -> int:
+    label(args.attempt, "attempt")
+    if args.samples > 1:
+        label(f"{args.attempt}-{args.samples}", "attempt")
+    failed = False
+    for index in range(1, args.samples + 1):
+        if index > 1:
+            time.sleep(args.interval)
+        result = check(
+            labels, args.stage, args.url, args.timeout, args.expect_ip,
+            attempt=args.attempt if index == 1 else f"{args.attempt}-{index}",
+            profile=args.profile, method=args.method, ip_format=args.ip_format,
+        )
+        write_observation(result)
+        failed |= result.outcome != "pass"
+    return int(failed)
 
 
 def unit_filter(args: argparse.Namespace) -> dict[str, str]:
@@ -180,7 +231,18 @@ def main() -> int:
     https.add_argument("--stage", choices=("baseline", "tunnel", "egress"), required=True)
     https.add_argument("--url", required=True)
     https.add_argument("--expect-ip", help="Expected plain IP in the HTTPS response")
+    https.add_argument("--ip-format", choices=("plain", "cloudflare-trace"), default="plain")
     https.add_argument("--timeout", type=positive_timeout, default=5.0, help="Socket I/O timeout")
+    https.add_argument("--samples", type=positive_seconds, default=1)
+    https.add_argument("--interval", type=positive_seconds, default=5, help="Seconds between probes")
+
+    awg = commands.add_parser("sample-amneziawg", help="Record selected AmneziaWG peer counter windows")
+    add_labels(awg, {"server"})
+    awg.add_argument("--interface", default="awg0")
+    awg.add_argument("--docker-container", help="Read awg counters inside an existing container")
+    awg.add_argument("--peer", action="append", required=True, metavar="PROFILE=VPN_ADDRESS")
+    awg.add_argument("--interval", type=positive_seconds, default=10, help="Seconds between counter snapshots")
+    awg.add_argument("--samples", type=positive_seconds, help="Number of snapshots (default: continuously)")
 
     journal = commands.add_parser("import-hysteria2", help="Import selected server units from journalctl -o json")
     add_labels(journal, {"server"})
@@ -225,12 +287,9 @@ def main() -> int:
         if args.command == "record":
             write_observation(record(labels, args))
             return 0
-        result = check(
-            labels, args.stage, args.url, args.timeout, args.expect_ip, attempt=args.attempt,
-            profile=args.profile, method=args.method,
-        )
-        write_observation(result)
-        return 0 if result.outcome == "pass" else 1
+        if args.command == "sample-amneziawg":
+            return run_amneziawg(labels, args)
+        return run_https(labels, args)
     except ValueError as error:
         parser.error(str(error))
     except OSError:

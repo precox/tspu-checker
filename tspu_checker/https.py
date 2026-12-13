@@ -10,9 +10,23 @@ from urllib.parse import urlsplit
 from .model import IP_STAGES, Labels, Observation, parse_ip
 
 
+def response_ip(response, ip_format):
+    limit = 128 if ip_format == "plain" else 2048
+    body = response.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError("IP response is too long")
+    text = body.decode("ascii")
+    if ip_format == "cloudflare-trace":
+        addresses = [line[3:] for line in text.splitlines() if line.startswith("ip=")]
+        if len(addresses) != 1:
+            raise ValueError("trace must contain exactly one IP field")
+        text = addresses[0]
+    return parse_ip(text.strip())
+
+
 def check(
     labels: Labels, stage: str, url: str, timeout: float, expected_ip: str | None,
-    *, attempt: str, profile: str | None = None, method: str = "https",
+    *, attempt: str, profile: str | None = None, method: str = "https", ip_format: str = "plain",
 ) -> Observation:
     try:
         destination = urlsplit(url)
@@ -25,6 +39,8 @@ def check(
         raise ValueError("HTTPS supports baseline, tunnel and egress checks")
     if stage in IP_STAGES and expected_ip is None:
         raise ValueError("tunnel and egress HTTPS checks require --expect-ip")
+    if ip_format not in ("plain", "cloudflare-trace"):
+        raise ValueError("unsupported HTTPS IP response format")
     expected = parse_ip(expected_ip) if expected_ip is not None else None
     # Validate measurement labels before making a network request.
     Observation(labels, datetime.now(timezone.utc), stage, method, "unknown", "not_run",
@@ -48,11 +64,8 @@ def check(
         elif expected is None:
             outcome, reason = "pass", "http_success"
         else:
-            body = response.read(129)
             try:
-                if len(body) > 128:
-                    raise ValueError("IP response is too long")
-                actual = parse_ip(body.decode("ascii").strip())
+                actual = response_ip(response, ip_format)
             except ValueError:
                 reason = "invalid_ip_response"
             else:

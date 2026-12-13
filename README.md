@@ -62,6 +62,30 @@ python3 -m tspu_checker report runs/incident-01.jsonl
 
 Для ручного подтверждения `tunnel` или `egress` передайте `--expect-ip` и `--observed-ip` со значениями, которые сверили. В JSONL попадает результат сопоставления, а не адреса. Для прямого HTTPS-контроля используйте `--stage baseline` и отключите VPN. TLS проверяется по доверенным сертификатам системы.
 
+## AmneziaWG
+
+На сервере, где завершается туннель, задайте псевдоним и внутренний адрес каждого профиля. Если интерфейс находится в Docker, добавьте `--docker-container`. Для команды нужны права чтения состояния интерфейса или доступа к контейнеру.
+
+```sh
+python3 -m tspu_checker sample-amneziawg --run incident-01 --target vpn-edge \
+  --role server --vantage exit-node --network host-network --interface awg0 \
+  --docker-container amnezia-awg2 --peer demo-vpn=192.0.2.8/32 \
+  --interval 10 >> runs/incident-01.jsonl
+```
+
+Первый снимок задаёт начало окна. Каждая следующая запись содержит прирост байтов и возраст последнего рукопожатия, если оно было. При сбросе счётчиков или отсутствии профиля запись содержит причину без значений RX/TX. Адреса и ключи в JSONL не включаются. `--samples 2` ограничивает запуск одним окном.
+
+На клиенте запустите серию коротких HTTPS-проб через подключённый VPN. Подставьте URL разрешённого контроля и ожидаемый IP выхода.
+
+```sh
+python3 -m tspu_checker check-https --run incident-01 --target vpn-edge \
+  --role client --vantage phone --network wifi-isp --profile demo-vpn \
+  --attempt wifi-a --stage tunnel --url https://ip.example.org/ \
+  --expect-ip 192.0.2.10 --samples 12 --interval 5 >> runs/wifi.jsonl
+```
+
+Для ответа вида `ip=…` из Cloudflare trace укажите `--ip-format cloudflare-trace`. Клиент сохраняет `elapsed_ms` даже при отказе. Повторите серию на мобильной сети с отдельными метками `--network` и `--attempt`. Объедините клиентские и серверные JSONL с одинаковыми `run` и `target`, затем откройте их через `incident`. По серии HTTPS-проб можно проверить работу туннеля и задержку через него, а для проверки свежей VPN-сессии отдельно запишите этап `session`.
+
 ## Адаптер Hysteria2
 
 Адаптер переводит результаты существующих Hysteria2- и HTTP/3-проб и UDP-счётчики из локального systemd journal. Явно укажите ожидаемый unit для каждого типа событий.
