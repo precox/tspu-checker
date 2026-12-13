@@ -20,10 +20,10 @@ def coverage(samples: list[Observation], start: datetime, end: datetime) -> dict
         elif sample.window_start is None:
             missing_bounds += 1
         else:
-            streams[sample.labels.network, sample.labels.vantage, sample.method].append(sample)
+            streams[sample.labels.network, sample.labels.vantage, sample.method, sample.profile or ""].append(sample)
 
     summaries = []
-    for (network, vantage, method), stream in sorted(streams.items()):
+    for (network, vantage, method, profile), stream in sorted(streams.items()):
         windows = defaultdict(list)
         for sample in stream:
             windows[sample.window_start, sample.observed_at].append(sample)
@@ -35,10 +35,14 @@ def coverage(samples: list[Observation], start: datetime, end: datetime) -> dict
             variants = {tuple(sorted(sample.metrics.items())) for sample in records}
             duplicates += len(records) - len(variants)
             conflicts += len(variants) > 1
-            if any(sample.metrics.get(key, 0) for sample in records for key in QUALITY_METRICS):
-                incomplete += 1
-            if len(variants) > 1 or any(QUALITY_METRICS - sample.metrics.keys() for sample in records):
-                unknown_quality += 1
+            if method == "awg_peer":
+                incomplete += any(sample.reason != "awg_counters" for sample in records)
+                unknown_quality += len(variants) > 1
+            else:
+                incomplete += any(sample.metrics.get(key, 0) for sample in records for key in QUALITY_METRICS)
+                unknown_quality += len(variants) > 1 or any(
+                    QUALITY_METRICS - sample.metrics.keys() for sample in records
+                )
             bounded_start = max(begin, start)
             overlaps += bounded_start < cursor
             if finish > cursor:
@@ -49,6 +53,7 @@ def coverage(samples: list[Observation], start: datetime, end: datetime) -> dict
             "network": network,
             "vantage": vantage,
             "method": method,
+            **({"profile": profile} if profile else {}),
             "windows": len(windows),
             "duplicate_samples": duplicates,
             "conflicting_windows": conflicts,

@@ -10,6 +10,7 @@ from .adapters.hysteria2 import EPOCH, message_fields
 from .model import iso_utc, timestamp
 
 UDP_FIELDS = ("udp_in", "udp_out", "observer_drops", "unmeasured_lengths")
+AWG_FIELDS = ("rx_bytes", "tx_bytes", "handshake_seen", "handshake_age_ms")
 RESOURCE_PCTS = ("cpu_steal_pct", "cpu_busy_pct", "cpu_iowait_pct",
                  "cpu_psi_some_pct", "memory_psi_some_pct")
 RESOURCE_COUNTS = ("mem_available_kib", "swap_in_pages", "swap_out_pages",
@@ -181,13 +182,27 @@ def timeline(observations, run, target, start, end, local_vantages, context):
     udp_coverage = "measured" if events else "unavailable"
     events.extend(context)
     for item in selected:
-        if item.stage == "telemetry" or not start <= item.observed_at < end:
+        identity = {"scope": scope(item.labels, local_vantages), "vantage": item.labels.vantage,
+                    "network": item.labels.network}
+        if item.stage == "telemetry":
+            if item.method == "awg_peer" and item.window_start and item.window_start < end and start < item.observed_at:
+                events.append({"at": iso_utc(item.window_start), "end": iso_utc(item.observed_at),
+                               "kind": "amneziawg_peer_window", **identity, "profile": item.profile,
+                               "reason": item.reason, "counters": {
+                                   key: item.metrics[key] for key in AWG_FIELDS if key in item.metrics
+                               }})
             continue
-        events.append({"at": iso_utc(item.observed_at), "kind": "probe",
-                       "scope": scope(item.labels, local_vantages), "vantage": item.labels.vantage,
-                       "network": item.labels.network, "stage": item.stage, "method": item.method,
-                       "outcome": item.outcome, "reason": item.reason,
-                       "egress_verified": item.egress_verified})
+        if not start <= item.observed_at < end:
+            continue
+        probe = {"at": iso_utc(item.observed_at), "kind": "probe", **identity,
+                 "stage": item.stage, "method": item.method, "outcome": item.outcome, "reason": item.reason,
+                 "egress_verified": item.egress_verified}
+        for field in ("attempt", "profile"):
+            if getattr(item, field) is not None:
+                probe[field] = getattr(item, field)
+        if "elapsed_ms" in item.metrics:
+            probe["elapsed_ms"] = item.metrics["elapsed_ms"]
+        events.append(probe)
     events.sort(key=lambda row: timestamp(row["at"]))
     return {"run": run, "target": target, "start": iso_utc(start), "end": iso_utc(end),
             "attribution": "unestablished", "udp_coverage": udp_coverage,
